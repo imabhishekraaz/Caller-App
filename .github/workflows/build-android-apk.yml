@@ -1,0 +1,57 @@
+name: Build LeadLine Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'mobile-rn/**'
+      - '.github/workflows/build-android-apk.yml'
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mobile-rn
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install React Native dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Generate debug keystore if absent
+        run: |
+          if [ ! -f android/app/debug.keystore ]; then
+            keytool -genkey -v -keystore android/app/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Build Android APK
+        working-directory: mobile-rn/android
+        run: gradle assembleRelease
+
+      - name: Upload LeadLine APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LeadLine-Android-APK
+          path: mobile-rn/android/app/build/outputs/apk/release/app-release.apk

@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Check, Copy, FileCode2 } from 'lucide-react';
 
+import rnAppCode from '../../mobile-rn/src/App.tsx?raw';
+import rnPackageJson from '../../mobile-rn/package.json?raw';
 import callLogCode from '../../mobile-rn/src/CallLogModule.ts?raw';
 import brandConfigCode from '../../mobile-rn/src/BrandFolderConfig.ts?raw';
 import matcherCode from '../../mobile-rn/src/RecordingMatcher.ts?raw';
@@ -9,12 +11,16 @@ import setupScreenCode from '../../mobile-rn/src/SetupScreen.tsx?raw';
 import consentModalCode from '../../mobile-rn/src/ConsentModal.tsx?raw';
 import debugScreenCode from '../../mobile-rn/src/DebugScreen.tsx?raw';
 import lifecycleIndexCode from '../../mobile-rn/src/index.ts?raw';
-import kotlinBridgeCode from '../../mobile-rn/android/CallRecordingBridgeModule.kt?raw';
-import kotlinPackageCode from '../../mobile-rn/android/CallRecordingPackage.kt?raw';
-import networkSecurityCode from '../../mobile-rn/android/res/xml/network_security_config.xml?raw';
-import androidManifestCode from '../../mobile-rn/android/AndroidManifest.xml?raw';
+import mainAppKtCode from '../../mobile-rn/android/app/src/main/java/com/leadline/crm/MainApplication.kt?raw';
+import kotlinBridgeCode from '../../mobile-rn/android/app/src/main/java/com/leadline/crm/recording/CallRecordingBridgeModule.kt?raw';
+import kotlinPackageCode from '../../mobile-rn/android/app/src/main/java/com/leadline/crm/recording/CallRecordingPackage.kt?raw';
+import callReceiverCode from '../../mobile-rn/android/app/src/main/java/com/leadline/crm/recording/CallEndBroadcastReceiver.kt?raw';
+import networkSecurityCode from '../../mobile-rn/android/app/src/main/res/xml/network_security_config.xml?raw';
+import androidManifestCode from '../../mobile-rn/android/app/src/main/AndroidManifest.xml?raw';
 
 const SOURCE_FILES = [
+  { id: 'rnapp', path: 'mobile-rn/src/App.tsx', label: 'Android App.tsx', code: rnAppCode },
+  { id: 'rnpkg', path: 'mobile-rn/package.json', label: 'mobile-rn/package.json', code: rnPackageJson },
   { id: 'calllog', path: 'mobile-rn/src/CallLogModule.ts', label: '1. CallLogModule.ts', code: callLogCode },
   { id: 'matcher', path: 'mobile-rn/src/RecordingMatcher.ts', label: '2. RecordingMatcher.ts', code: matcherCode },
   { id: 'brands', path: 'mobile-rn/src/BrandFolderConfig.ts', label: '2b. BrandFolderConfig.ts', code: brandConfigCode },
@@ -23,10 +29,12 @@ const SOURCE_FILES = [
   { id: 'consent', path: 'mobile-rn/src/ConsentModal.tsx', label: '4b. ConsentModal.tsx', code: consentModalCode },
   { id: 'debug', path: 'mobile-rn/src/DebugScreen.tsx', label: '5. DebugScreen.tsx', code: debugScreenCode },
   { id: 'index', path: 'mobile-rn/src/index.ts', label: 'Lifecycle index.ts', code: lifecycleIndexCode },
-  { id: 'kotlin', path: 'mobile-rn/android/CallRecordingBridgeModule.kt', label: 'Native Kotlin Bridge', code: kotlinBridgeCode },
-  { id: 'ktpkg', path: 'mobile-rn/android/CallRecordingPackage.kt', label: 'Kotlin ReactPackage', code: kotlinPackageCode },
-  { id: 'netsec', path: 'mobile-rn/android/res/xml/network_security_config.xml', label: 'network_security_config.xml', code: networkSecurityCode },
-  { id: 'manifest', path: 'mobile-rn/android/AndroidManifest.xml', label: 'AndroidManifest.xml', code: androidManifestCode },
+  { id: 'mainapp', path: 'mobile-rn/android/app/src/main/java/com/leadline/crm/MainApplication.kt', label: 'MainApplication.kt', code: mainAppKtCode },
+  { id: 'kotlin', path: 'mobile-rn/android/app/src/main/java/com/leadline/crm/recording/CallRecordingBridgeModule.kt', label: 'CallRecordingBridgeModule.kt', code: kotlinBridgeCode },
+  { id: 'ktpkg', path: 'mobile-rn/android/app/src/main/java/com/leadline/crm/recording/CallRecordingPackage.kt', label: 'CallRecordingPackage.kt', code: kotlinPackageCode },
+  { id: 'receiver', path: 'mobile-rn/android/app/src/main/java/com/leadline/crm/recording/CallEndBroadcastReceiver.kt', label: 'CallEndBroadcastReceiver.kt', code: callReceiverCode },
+  { id: 'netsec', path: 'mobile-rn/android/app/src/main/res/xml/network_security_config.xml', label: 'network_security_config.xml', code: networkSecurityCode },
+  { id: 'manifest', path: 'mobile-rn/android/app/src/main/AndroidManifest.xml', label: 'AndroidManifest.xml', code: androidManifestCode },
 ];
 
 const TEST_CHECKLIST = [

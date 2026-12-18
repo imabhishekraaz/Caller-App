@@ -1,0 +1,36 @@
+{
+  "name": "LeadLine",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "android": "react-native run-android",
+    "start": "react-native start",
+    "lint": "tsc --noEmit",
+    "build:apk:debug": "cd android && ./gradlew assembleDebug",
+    "build:apk:release": "cd android && ./gradlew assembleRelease"
+  },
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "^2.1.0",
+    "@react-native-documents/picker": "^10.1.0",
+    "react": "18.3.1",
+    "react-native": "0.76.5",
+    "react-native-background-actions": "^4.0.1",
+    "react-native-fs": "^2.20.0",
+    "react-native-get-random-values": "^1.11.0",
+    "uuid": "^11.0.3"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.25.2",
+    "@babel/preset-env": "^7.25.3",
+    "@babel/runtime": "^7.25.0",
+    "@react-native/babel-preset": "0.76.5",
+    "@react-native/metro-config": "0.76.5",
+    "@react-native/typescript-config": "0.76.5",
+    "@types/react": "^18.3.12",
+    "@types/uuid": "^10.0.0",
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
