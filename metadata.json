@@ -1,0 +1,6 @@
+{
+  "name": "LeadLine Call Recording",
+  "description": "Android-only React Native call recording module, resumable upload server, OEM setup diagnostics, and sales executive admin panel for LeadLine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
