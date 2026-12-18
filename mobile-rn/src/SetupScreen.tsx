@@ -33,6 +33,31 @@ export function SetupScreen({
   const [batteryExempt, setBatteryExempt] = useState(false);
   const [autoRecordVerified, setAutoRecordVerified] = useState(false);
   const [testCallDetected, setTestCallDetected] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<string | null>(null);
+
+  const postDiagnosticsToServer = async (payload: {
+    permissionsOk: boolean;
+    folderReadable: boolean;
+    autoRecordActive: boolean;
+    batteryExempt: boolean;
+    note: string;
+  }) => {
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/device-logs`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${authToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        setSyncStatus('Diagnostics saved to MongoDB');
+      }
+    } catch {
+      // Offline resilient
+    }
+  };
 
   const runDiagnostics = async () => {
     const brand = detectDeviceBrand();
@@ -41,12 +66,14 @@ export function SetupScreen({
     setBrandConfig(active);
 
     const perms = await requestCallRecordingPermissions();
-    setPermissionsOk(
-      perms.callLog && perms.phoneState && perms.callPhone && perms.audioStorage
-    );
+    const permsOk =
+      perms.callLog && perms.phoneState && perms.callPhone && perms.audioStorage;
+    setPermissionsOk(permsOk);
 
-    const exempt = await LeadLineCallRecording.isIgnoringBatteryOptimizations();
-    setBatteryExempt(Boolean(exempt));
+    const exempt = Boolean(
+      await LeadLineCallRecording.isIgnoringBatteryOptimizations()
+    );
+    setBatteryExempt(exempt);
 
     let readable = false;
     let hasRecordings = false;
@@ -59,6 +86,14 @@ export function SetupScreen({
     }
     setFolderReadable(readable);
     setAutoRecordVerified(hasRecordings);
+
+    await postDiagnosticsToServer({
+      permissionsOk: permsOk,
+      folderReadable: readable,
+      autoRecordActive: hasRecordings,
+      batteryExempt: exempt,
+      note: `Android device check (${active.label})`,
+    });
   };
 
   useEffect(() => {
@@ -71,6 +106,7 @@ export function SetupScreen({
       <Text style={styles.subtext}>
         Detected Brand: {brandConfig?.label || 'Checking...'}
       </Text>
+      {syncStatus ? <Text style={styles.syncText}>{syncStatus}</Text> : null}
 
       <View style={styles.section}>
         <CheckRow label="1. Android Permissions (Call Log, Phone State, Audio)" ok={permissionsOk} />
@@ -97,6 +133,13 @@ export function SetupScreen({
           onPress={async () => {
             const ok = await onRunTestCall();
             setTestCallDetected(ok);
+            await postDiagnosticsToServer({
+              permissionsOk,
+              folderReadable,
+              autoRecordActive: autoRecordVerified,
+              batteryExempt,
+              note: ok ? 'Test call verified on Android device' : 'Test call pending',
+            });
           }}
         >
           <Text style={styles.btnSecondaryText}>Verify Test Call Detection</Text>
@@ -131,7 +174,8 @@ function CheckRow({ label, ok }: { label: string; ok: boolean }) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#f8fafc', padding: 16 },
   heading: { fontSize: 20, fontWeight: '700', color: '#0f172a' },
-  subtext: { fontSize: 13, color: '#64748b', marginTop: 4, marginBottom: 16 },
+  subtext: { fontSize: 13, color: '#64748b', marginTop: 4, marginBottom: 8 },
+  syncText: { fontSize: 12, fontWeight: '600', color: '#16a34a', marginBottom: 12 },
   section: {
     backgroundColor: '#ffffff',
     borderRadius: 10,

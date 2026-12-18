@@ -1,19 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, FolderCheck, Save, ShieldAlert, Smartphone } from 'lucide-react';
-import type { BrandFolderConfig, BrandKey } from '../types/callRecording.ts';
+import type { BrandFolderConfig, BrandKey, UserRole } from '../types/callRecording.ts';
 import { leadlineApi } from '../lib/apiClient.ts';
 
 interface SetupConfigViewProps {
   token: string;
+  userRole?: UserRole;
   brandConfigs: BrandFolderConfig[];
   onConfigsUpdated: (brands: BrandFolderConfig[]) => void;
 }
 
 export function SetupConfigView({
   token,
+  userRole = 'admin',
   brandConfigs,
   onConfigsUpdated,
 }: SetupConfigViewProps) {
+  const isAdmin = userRole === 'admin';
   const [selectedBrand, setSelectedBrand] = useState<BrandKey>('samsung');
   const active = brandConfigs.find((b) => b.brand === selectedBrand) || brandConfigs[0];
 
@@ -22,6 +25,7 @@ export function SetupConfigView({
   const [notesText, setNotesText] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [diagSavedNote, setDiagSavedNote] = useState<string | null>(null);
 
   // Interactive Setup Screen verification state
   const [androidApiLevel, setAndroidApiLevel] = useState<number>(14);
@@ -43,7 +47,7 @@ export function SetupConfigView({
   }, [selectedBrand, active?.updatedAt]);
 
   const handleSaveBrandConfig = async () => {
-    if (!active) return;
+    if (!active || !isAdmin) return;
     setSaving(true);
     setSaveMessage(null);
     try {
@@ -73,15 +77,29 @@ export function SetupConfigView({
 
   const handleRunTestCall = async () => {
     setRunningTestCall(true);
-    await new Promise((r) => setTimeout(r, 700));
-    setChecks((prev) => ({
-      ...prev,
+    setDiagSavedNote(null);
+    const nextChecks = {
+      ...checks,
       permissions: true,
       autoRecord: true,
       folderReadable: true,
       testCallDetected: true,
-    }));
-    setRunningTestCall(false);
+    };
+    setChecks(nextChecks);
+    try {
+      await leadlineApi.saveDeviceLog(token, {
+        permissionsOk: nextChecks.permissions,
+        folderReadable: nextChecks.folderReadable,
+        autoRecordActive: nextChecks.autoRecord,
+        batteryExempt: nextChecks.batteryExempt,
+        note: `Setup diagnostic check (${active?.label || selectedBrand}, Android ${androidApiLevel})`,
+      });
+      setDiagSavedNote('Diagnostic status saved to MongoDB.');
+    } catch {
+      // ignore if offline
+    } finally {
+      setRunningTestCall(false);
+    }
   };
 
   if (!active) return null;
@@ -132,14 +150,16 @@ export function SetupConfigView({
                 {new Date(active.updatedAt).toLocaleString()}
               </p>
             </div>
-            <button
-              onClick={() => void handleSaveBrandConfig()}
-              disabled={saving}
-              className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {saving ? 'Saving...' : 'Save to Server'}
-            </button>
+            {isAdmin && (
+              <button
+                onClick={() => void handleSaveBrandConfig()}
+                disabled={saving}
+                className="px-4 py-2 text-xs font-medium bg-slate-900 text-white rounded-md hover:bg-slate-800 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {saving ? 'Saving...' : 'Save to Server'}
+              </button>
+            )}
           </div>
 
           {saveMessage && (
@@ -155,9 +175,10 @@ export function SetupConfigView({
               </label>
               <textarea
                 rows={3}
+                readOnly={!isAdmin}
                 value={pathsText}
                 onChange={(e) => setPathsText(e.target.value)}
-                className="w-full font-mono text-xs border border-slate-200 rounded-md p-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                className="w-full font-mono text-xs border border-slate-200 rounded-md p-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 read-only:bg-slate-50"
               />
             </div>
 
@@ -167,9 +188,10 @@ export function SetupConfigView({
               </label>
               <textarea
                 rows={2}
+                readOnly={!isAdmin}
                 value={patternsText}
                 onChange={(e) => setPatternsText(e.target.value)}
-                className="w-full font-mono text-xs border border-slate-200 rounded-md p-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                className="w-full font-mono text-xs border border-slate-200 rounded-md p-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 read-only:bg-slate-50"
               />
             </div>
 
@@ -179,9 +201,10 @@ export function SetupConfigView({
               </label>
               <input
                 type="text"
+                readOnly={!isAdmin}
                 value={notesText}
                 onChange={(e) => setNotesText(e.target.value)}
-                className="w-full text-sm border border-slate-200 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                className="w-full text-sm border border-slate-200 rounded-md px-3 py-2 text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 read-only:bg-slate-50"
               />
             </div>
           </div>
@@ -277,6 +300,11 @@ export function SetupConfigView({
               {runningTestCall ? 'Verifying Call...' : 'Verify Test Call'}
             </button>
           </div>
+          {diagSavedNote && (
+            <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs rounded-md">
+              {diagSavedNote}
+            </div>
+          )}
         </div>
       </div>
     </div>

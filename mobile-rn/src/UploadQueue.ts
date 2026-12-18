@@ -1,18 +1,18 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import BackgroundService from 'react-native-background-actions';
-import RNFS from 'react-native-fs';
-import { v4 as uuidv4 } from 'uuid';
+import { NativeModules } from 'react-native';
 import { assertHttpsUrl } from './CallLogModule';
 import { BrandFolderConfig } from './BrandFolderConfig';
+import { generateUuidV4, NativeStorage } from './NativeStorage';
 import {
   copyRecordingToAppStorage,
   matchRecordingToCall,
   scanBrandFoldersForCall,
 } from './RecordingMatcher';
 
+const { LeadLineCallRecording } = NativeModules;
+
 export interface UploadJob {
   queueId: string;
-  uploadId: string; // Idempotent server upload session UUID
+  uploadId: string;
   callId: string;
   localFilePath: string;
   fileName: string;
@@ -31,15 +31,16 @@ export interface UploadJob {
 
 const QUEUE_KEY = '@leadline/upload_queue_v1';
 const UNLINKED_CALLS_KEY = '@leadline/unlinked_calls_v1';
-const CHUNK_SIZE = 256 * 1024; // 256 KB chunks for mobile cellular resilience
+const CHUNK_SIZE = 256 * 1024;
+let workerRunning = false;
 
 export async function getUploadQueue(): Promise<UploadJob[]> {
-  const raw = await AsyncStorage.getItem(QUEUE_KEY);
+  const raw = await NativeStorage.getItem(QUEUE_KEY);
   return raw ? (JSON.parse(raw) as UploadJob[]) : [];
 }
 
 async function saveUploadQueue(jobs: UploadJob[]): Promise<void> {
-  await AsyncStorage.setItem(QUEUE_KEY, JSON.stringify(jobs));
+  await NativeStorage.setItem(QUEUE_KEY, JSON.stringify(jobs));
 }
 
 export async function enqueueRecordingUpload(params: {
@@ -58,8 +59,8 @@ export async function enqueueRecordingUpload(params: {
 
   const totalChunks = Math.max(1, Math.ceil(params.fileSize / CHUNK_SIZE));
   const job: UploadJob = {
-    queueId: uuidv4(),
-    uploadId: uuidv4(),
+    queueId: generateUuidV4(),
+    uploadId: generateUuidV4(),
     callId: params.callId,
     localFilePath: params.localFilePath,
     fileName: params.fileName,
@@ -81,10 +82,6 @@ export async function enqueueRecordingUpload(params: {
   return job;
 }
 
-/**
- * Queries the server for already-received chunks so interrupted uploads
- * resume cleanly without re-sending completed chunks.
- */
 async function fetchReceivedChunks(
   apiBaseUrl: string,
   authToken: string,
@@ -141,7 +138,7 @@ export async function processUploadQueue(
 
       if (!statusInfo.completed) {
         const receivedSet = new Set(statusInfo.receivedChunks);
-        const base64File = await RNFS.readFile(job.localFilePath, 'base64');
+        const base64File: string = await LeadLineCallRecording.readFileBase64(job.localFilePath);
         const fullBytes = base64ToUint8Array(base64File);
 
         for (let idx = 0; idx < job.totalChunks; idx++) {
@@ -181,9 +178,8 @@ export async function processUploadQueue(
         }
       }
 
-      // Server confirmed completion -> ONLY NOW delete the local app-private copy
-      if (await RNFS.exists(job.localFilePath)) {
-        await RNFS.unlink(job.localFilePath);
+      if (await LeadLineCallRecording.fileExists(job.localFilePath)) {
+        await LeadLineCallRecording.deleteFile(job.localFilePath);
       }
       job.status = 'uploaded';
       job.lastError = null;
@@ -193,7 +189,6 @@ export async function processUploadQueue(
       job.status = 'failed';
       job.lastError = err instanceof Error ? err.message : 'Upload failed';
       await saveUploadQueue(queue);
-      // Exponential backoff before next queue pass
       const backoffMs = Math.min(60_000, 2000 * Math.pow(2, job.attempts));
       await new Promise((r) => setTimeout(r, backoffMs));
     }
@@ -204,32 +199,23 @@ export async function startBackgroundUploadWorker(
   apiBaseUrl: string,
   authToken: string
 ): Promise<void> {
-  if (BackgroundService.isRunning()) return;
-  await BackgroundService.start(
-    async () => {
-      await processUploadQueue(apiBaseUrl, authToken);
-    },
-    {
-      taskName: 'LeadLineRecordingSync',
-      taskTitle: 'LeadLine Call Recording Sync',
-      taskDesc: 'Uploading matched call recordings securely over HTTPS',
-      taskIcon: { name: 'ic_launcher', type: 'mipmap' },
-      color: '#0f172a',
-    }
-  );
+  if (workerRunning) return;
+  workerRunning = true;
+  try {
+    await LeadLineCallRecording.startForegroundSync();
+    await processUploadQueue(apiBaseUrl, authToken);
+  } finally {
+    workerRunning = false;
+    await LeadLineCallRecording.stopForegroundSync().catch(() => {});
+  }
 }
 
-/**
- * Killed-App Recovery:
- * On app launch, scans unlinked call records persisted before OS killed the app
- * and matches any recordings created in the OEM folder while the app was dead.
- */
 export async function recoverUnlinkedCallsOnStartup(params: {
   apiBaseUrl: string;
   authToken: string;
   brandConfig: BrandFolderConfig;
 }): Promise<number> {
-  const raw = await AsyncStorage.getItem(UNLINKED_CALLS_KEY);
+  const raw = await NativeStorage.getItem(UNLINKED_CALLS_KEY);
   const unlinked = raw
     ? (JSON.parse(raw) as Array<{
         callId: string;
@@ -267,7 +253,7 @@ export async function recoverUnlinkedCallsOnStartup(params: {
     }
   }
 
-  await AsyncStorage.setItem(UNLINKED_CALLS_KEY, JSON.stringify(remaining));
+  await NativeStorage.setItem(UNLINKED_CALLS_KEY, JSON.stringify(remaining));
   if (recoveredCount > 0) {
     await startBackgroundUploadWorker(params.apiBaseUrl, params.authToken);
   }

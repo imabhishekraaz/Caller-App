@@ -18,13 +18,13 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '17'
@@ -34,6 +34,11 @@ jobs:
 
       - name: Install React Native dependencies
         run: npm install --legacy-peer-deps
+
+      - name: Verify TypeScript & RN CLI config
+        run: |
+          npx tsc --noEmit
+          npx @react-native-community/cli config >/dev/null
 
       - name: Generate debug keystore if absent
         run: |
@@ -48,7 +53,7 @@ jobs:
 
       - name: Build Android APK
         working-directory: mobile-rn/android
-        run: gradle assembleRelease
+        run: gradle assembleRelease --no-daemon --stacktrace
 
       - name: Upload LeadLine APK Artifact
         uses: actions/upload-artifact@v4

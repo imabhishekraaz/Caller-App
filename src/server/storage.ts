@@ -7,6 +7,7 @@ import type {
   CallOutcome,
   CallRecord,
   CallStatus,
+  DeviceDiagnosticLog,
   Lead,
   MatchedBy,
   UserProfile,
@@ -18,12 +19,18 @@ export interface AdminAuthRecord {
   claimedAt: string;
 }
 
+export interface StoredUserRecord extends UserProfile {
+  passwordSalt?: string;
+  passwordHash?: string;
+}
+
 export interface DatabaseState {
   adminAuth: AdminAuthRecord | null;
-  users: UserProfile[];
+  users: StoredUserRecord[];
   leads: Lead[];
   brandConfigs: BrandFolderConfig[];
   calls: CallRecord[];
+  deviceLogs?: DeviceDiagnosticLog[];
 }
 
 interface ChunkDocument {
@@ -52,8 +59,25 @@ const COLLECTIONS = {
   brandConfigs: 'leadline_brand_configs',
   calls: 'leadline_calls',
   chunks: 'leadline_recording_chunks',
+  deviceLogs: 'leadline_device_logs',
   recordingsBucket: 'leadline_recordings',
 } as const;
+
+export function sanitizeUser(doc: StoredUserRecord): UserProfile {
+  return {
+    id: doc.id,
+    name: doc.name,
+    email: doc.email,
+    role: doc.role,
+    phoneBrand: doc.phoneBrand,
+    deviceModel: doc.deviceModel,
+    androidVersion: doc.androidVersion,
+    consentAcknowledgedAt: doc.consentAcknowledgedAt,
+    active: doc.active !== false,
+    passwordConfigured: Boolean(doc.passwordHash),
+    createdAt: doc.createdAt,
+  };
+}
 
 export class LeadLineStorage {
   private readonly dataDir: string;
@@ -123,6 +147,7 @@ export class LeadLineStorage {
     if (fs.existsSync(this.dbFile)) {
       try {
         this.localDb = JSON.parse(fs.readFileSync(this.dbFile, 'utf8')) as DatabaseState;
+        if (!this.localDb.deviceLogs) this.localDb.deviceLogs = [];
         return;
       } catch {
         // Re-seed if corrupted
@@ -135,7 +160,7 @@ export class LeadLineStorage {
         fs.writeFileSync(target, asset.buffer);
       }
     }
-    this.localDb = state;
+    this.localDb = { ...state, deviceLogs: state.deviceLogs || [] };
     this.saveLocalDb();
   }
 
@@ -154,6 +179,12 @@ export class LeadLineStorage {
         .createIndex(
           { id: 1 },
           { unique: true, partialFilterExpression: { id: { $type: 'string' } } }
+        ),
+      this.mongoDb
+        .collection(COLLECTIONS.users)
+        .createIndex(
+          { email: 1 },
+          { unique: true, partialFilterExpression: { email: { $type: 'string' } } }
         ),
       this.mongoDb
         .collection(COLLECTIONS.leads)
@@ -177,6 +208,7 @@ export class LeadLineStorage {
       this.mongoDb
         .collection(COLLECTIONS.chunks)
         .createIndex({ uploadId: 1, chunkIndex: 1 }, { unique: true }),
+      this.mongoDb.collection(COLLECTIONS.deviceLogs).createIndex({ userId: 1, createdAt: -1 }),
     ]);
   }
 
@@ -261,46 +293,105 @@ export class LeadLineStorage {
   // --- Users ---
   public async getUsers(): Promise<UserProfile[]> {
     if (this.mongoDb) {
-      return this.mongoDb
-        .collection<UserProfile>(COLLECTIONS.users)
+      const docs = await this.mongoDb
+        .collection<StoredUserRecord>(COLLECTIONS.users)
         .find({}, { projection: { _id: 0 } })
         .toArray();
+      return docs.map(sanitizeUser);
     }
-    return [...this.localDb!.users];
+    return this.localDb!.users.map(sanitizeUser);
   }
 
   public async getUserById(userId: string): Promise<UserProfile | null> {
     if (this.mongoDb) {
-      return this.mongoDb
-        .collection<UserProfile>(COLLECTIONS.users)
+      const doc = await this.mongoDb
+        .collection<StoredUserRecord>(COLLECTIONS.users)
         .findOne({ id: String(userId) }, { projection: { _id: 0 } });
+      return doc ? sanitizeUser(doc) : null;
     }
-    return this.localDb!.users.find((u) => u.id === userId) || null;
+    const found = this.localDb!.users.find((u) => u.id === userId);
+    return found ? sanitizeUser(found) : null;
+  }
+
+  public async getStoredUserByEmail(email: string): Promise<StoredUserRecord | null> {
+    const normalized = String(email).trim().toLowerCase();
+    if (this.mongoDb) {
+      return this.mongoDb
+        .collection<StoredUserRecord>(COLLECTIONS.users)
+        .findOne({ email: normalized }, { projection: { _id: 0 } });
+    }
+    return this.localDb!.users.find((u) => u.email.toLowerCase() === normalized) || null;
   }
 
   public async getUserByEmailOrAdmin(email: string): Promise<UserProfile | null> {
     const normalized = String(email).trim().toLowerCase();
     if (this.mongoDb) {
       const exact = await this.mongoDb
-        .collection<UserProfile>(COLLECTIONS.users)
+        .collection<StoredUserRecord>(COLLECTIONS.users)
         .findOne({ email: normalized }, { projection: { _id: 0 } });
-      if (exact) return exact;
-      return this.mongoDb
-        .collection<UserProfile>(COLLECTIONS.users)
+      if (exact) return sanitizeUser(exact);
+      const admin = await this.mongoDb
+        .collection<StoredUserRecord>(COLLECTIONS.users)
         .findOne({ role: 'admin' }, { projection: { _id: 0 } });
+      return admin ? sanitizeUser(admin) : null;
     }
-    return (
+    const found =
       this.localDb!.users.find((u) => u.email.toLowerCase() === normalized) ||
       this.localDb!.users.find((u) => u.role === 'admin') ||
-      null
-    );
+      null;
+    return found ? sanitizeUser(found) : null;
+  }
+
+  public async createUser(user: StoredUserRecord): Promise<UserProfile> {
+    const record: StoredUserRecord = {
+      ...user,
+      email: user.email.trim().toLowerCase(),
+      active: user.active !== false,
+      createdAt: user.createdAt || new Date().toISOString(),
+    };
+    if (this.mongoDb) {
+      await this.mongoDb.collection<StoredUserRecord>(COLLECTIONS.users).insertOne({ ...record });
+      return sanitizeUser(record);
+    }
+    this.localDb!.users.push(record);
+    this.saveLocalDb();
+    return sanitizeUser(record);
+  }
+
+  public async updateUser(
+    userId: string,
+    patch: Partial<{
+      name: string;
+      phoneBrand: BrandKey;
+      deviceModel: string;
+      androidVersion: number;
+      active: boolean;
+      passwordSalt: string;
+      passwordHash: string;
+    }>
+  ): Promise<UserProfile | null> {
+    if (this.mongoDb) {
+      const updated = await this.mongoDb
+        .collection<StoredUserRecord>(COLLECTIONS.users)
+        .findOneAndUpdate(
+          { id: String(userId) },
+          { $set: patch },
+          { returnDocument: 'after', projection: { _id: 0 } }
+        );
+      return updated ? sanitizeUser(updated) : null;
+    }
+    const user = this.localDb!.users.find((u) => u.id === userId);
+    if (!user) return null;
+    Object.assign(user, patch);
+    this.saveLocalDb();
+    return sanitizeUser(user);
   }
 
   public async acknowledgeUserConsent(userId: string): Promise<UserProfile | null> {
     const now = new Date().toISOString();
     if (this.mongoDb) {
       await this.mongoDb
-        .collection<UserProfile>(COLLECTIONS.users)
+        .collection<StoredUserRecord>(COLLECTIONS.users)
         .updateOne({ id: String(userId) }, { $set: { consentAcknowledgedAt: now } });
       return this.getUserById(userId);
     }
@@ -308,16 +399,23 @@ export class LeadLineStorage {
     if (!user) return null;
     user.consentAcknowledgedAt = now;
     this.saveLocalDb();
-    return user;
+    return sanitizeUser(user);
   }
 
   // --- Leads ---
-  public async getLeads(): Promise<Lead[]> {
+  public async getLeads(assignedToUserId?: string): Promise<Lead[]> {
     if (this.mongoDb) {
+      const query: Record<string, string> = {};
+      if (assignedToUserId) {
+        query.assignedTo = String(assignedToUserId);
+      }
       return this.mongoDb
         .collection<Lead>(COLLECTIONS.leads)
-        .find({}, { projection: { _id: 0 } })
+        .find(query, { projection: { _id: 0 } })
         .toArray();
+    }
+    if (assignedToUserId) {
+      return this.localDb!.leads.filter((l) => l.assignedTo === assignedToUserId);
     }
     return [...this.localDb!.leads];
   }
@@ -329,6 +427,16 @@ export class LeadLineStorage {
         .findOne({ id: String(leadId) }, { projection: { _id: 0 } });
     }
     return this.localDb!.leads.find((l) => l.id === leadId) || null;
+  }
+
+  public async createLead(lead: Lead): Promise<Lead> {
+    if (this.mongoDb) {
+      await this.mongoDb.collection<Lead>(COLLECTIONS.leads).insertOne({ ...lead });
+      return lead;
+    }
+    this.localDb!.leads.unshift(lead);
+    this.saveLocalDb();
+    return lead;
   }
 
   // --- Brand Configs ---
@@ -456,6 +564,32 @@ export class LeadLineStorage {
     Object.assign(call, cleanPatch);
     this.saveLocalDb();
     return call;
+  }
+
+  // --- Device Diagnostic Logs ---
+  public async saveDeviceLog(log: DeviceDiagnosticLog): Promise<void> {
+    if (this.mongoDb) {
+      await this.mongoDb.collection<DeviceDiagnosticLog>(COLLECTIONS.deviceLogs).insertOne({ ...log });
+      return;
+    }
+    if (!this.localDb!.deviceLogs) this.localDb!.deviceLogs = [];
+    this.localDb!.deviceLogs.unshift(log);
+    this.localDb!.deviceLogs = this.localDb!.deviceLogs.slice(0, 200);
+    this.saveLocalDb();
+  }
+
+  public async getDeviceLogs(userId?: string): Promise<DeviceDiagnosticLog[]> {
+    if (this.mongoDb) {
+      const query = userId ? { userId: String(userId) } : {};
+      return this.mongoDb
+        .collection<DeviceDiagnosticLog>(COLLECTIONS.deviceLogs)
+        .find(query, { projection: { _id: 0 } })
+        .sort({ createdAt: -1 })
+        .limit(100)
+        .toArray();
+    }
+    const list = this.localDb!.deviceLogs || [];
+    return userId ? list.filter((l) => l.userId === userId) : list;
   }
 
   // --- Chunked Uploads & Audio Storage ---

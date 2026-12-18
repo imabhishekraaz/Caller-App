@@ -22,7 +22,8 @@ import { DebugScreen } from './DebugScreen';
 import { SetupScreen } from './SetupScreen';
 import { getUploadQueue, processUploadQueue, UploadJob } from './UploadQueue';
 
-type AppTab = 'leads' | 'queue' | 'setup' | 'debug';
+type UserRole = 'admin' | 'executive';
+type AppTab = 'admin' | 'leads' | 'calls' | 'queue' | 'setup' | 'debug';
 
 interface LeadItem {
   id: string;
@@ -30,6 +31,38 @@ interface LeadItem {
   company: string;
   phone: string;
   stage: string;
+  assignedTo?: string;
+}
+
+interface CallItem {
+  id: string;
+  lead_name: string;
+  user_name: string;
+  phone: string;
+  duration_sec: number;
+  status: string;
+  matched_by: string | null;
+  started_at: string;
+}
+
+interface AdminMetrics {
+  totals: {
+    totalCalls: number;
+    callsToday: number;
+    recordingsFound: number;
+    recordingsMissing: number;
+    uploaded: number;
+  };
+  executives: Array<{
+    userId: string;
+    userName: string;
+    deviceModel: string;
+    callsToday: number;
+    totalCalls: number;
+    recordingsFound: number;
+    recordingsMissing: number;
+    matchRatePct: number;
+  }>;
 }
 
 const DEFAULT_API_URL =
@@ -37,10 +70,12 @@ const DEFAULT_API_URL =
 
 export default function App() {
   const [apiBaseUrl, setApiBaseUrl] = useState(DEFAULT_API_URL);
+  const [loginRole, setLoginRole] = useState<UserRole>('executive');
   const [email, setEmail] = useState('rohan@leadline.io');
   const [password, setPassword] = useState('');
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [userName, setUserName] = useState<string>('');
+  const [userRole, setUserRole] = useState<UserRole>('executive');
   const [consentSeen, setConsentSeen] = useState(false);
   const [showConsent, setShowConsent] = useState(false);
   const [pendingLead, setPendingLead] = useState<LeadItem | null>(null);
@@ -50,6 +85,8 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<AppTab>('leads');
   const [leads, setLeads] = useState<LeadItem[]>([]);
+  const [calls, setCalls] = useState<CallItem[]>([]);
+  const [adminMetrics, setAdminMetrics] = useState<AdminMetrics | null>(null);
   const [queueJobs, setQueueJobs] = useState<UploadJob[]>([]);
   const [callStatuses, setCallStatuses] = useState<
     Record<string, { callId: string; status: string }>
@@ -58,7 +95,7 @@ export default function App() {
   useEffect(() => {
     if (!authToken) return;
     const stopRecovery = registerAppRecoveryListener(apiBaseUrl, authToken);
-    void fetchLeads();
+    void refreshServerData();
     void refreshQueue();
     const timer = setInterval(() => {
       void refreshQueue();
@@ -67,7 +104,7 @@ export default function App() {
       stopRecovery();
       clearInterval(timer);
     };
-  }, [authToken]);
+  }, [authToken, userRole]);
 
   const handleLogin = async () => {
     setLoginError(null);
@@ -75,22 +112,30 @@ export default function App() {
     try {
       const cleanUrl = apiBaseUrl.trim().replace(/\/+$/, '');
       assertHttpsUrl(cleanUrl);
+      const loginEmail =
+        loginRole === 'admin' ? 'admin@leadline.io' : email.trim().toLowerCase();
       const res = await fetch(`${cleanUrl}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          email: email.trim(),
+          email: loginEmail,
           password,
+          role: loginRole,
         }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || `Login failed (${res.status})`);
       }
+      const resolvedRole: UserRole =
+        data.user?.role === 'admin' ? 'admin' : 'executive';
       setApiBaseUrl(cleanUrl);
-      setAuthToken(data.token);
-      setUserName(data.user?.name || email);
+      setUserRole(resolvedRole);
+      setUserName(data.user?.name || loginEmail);
       setConsentSeen(Boolean(data.user?.consentAcknowledgedAt));
+      setActiveTab(resolvedRole === 'admin' ? 'admin' : 'leads');
+      setPassword('');
+      setAuthToken(data.token);
     } catch (err) {
       setLoginError(err instanceof Error ? err.message : 'Unable to sign in');
     } finally {
@@ -98,15 +143,27 @@ export default function App() {
     }
   };
 
-  const fetchLeads = async () => {
+  const refreshServerData = async () => {
     if (!authToken) return;
     try {
-      const res = await fetch(`${apiBaseUrl}/api/leads`, {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setLeads(data.leads || []);
+      const headers = { Authorization: `Bearer ${authToken}` };
+      const [leadsRes, callsRes] = await Promise.all([
+        fetch(`${apiBaseUrl}/api/leads`, { headers }),
+        fetch(`${apiBaseUrl}/api/calls`, { headers }),
+      ]);
+      if (leadsRes.ok) {
+        const lData = await leadsRes.json();
+        setLeads(lData.leads || []);
+      }
+      if (callsRes.ok) {
+        const cData = await callsRes.json();
+        setCalls(cData.calls || []);
+      }
+      if (userRole === 'admin') {
+        const mRes = await fetch(`${apiBaseUrl}/api/admin/metrics`, { headers });
+        if (mRes.ok) {
+          setAdminMetrics((await mRes.json()) as AdminMetrics);
+        }
       }
     } catch {
       // Offline resilient
@@ -160,6 +217,7 @@ export default function App() {
           [lead.id]: { callId, status },
         }));
         void refreshQueue();
+        void refreshServerData();
       },
     });
     setCallStatuses((prev) => ({
@@ -172,56 +230,119 @@ export default function App() {
     return (
       <SafeAreaView style={styles.authContainer}>
         <StatusBar barStyle="dark-content" backgroundColor="#f8fafc" />
-        <View style={styles.authCard}>
-          <Text style={styles.brandTitle}>LeadLine Android</Text>
-          <Text style={styles.authSubtitle}>
-            Connect to your LeadLine MongoDB backend over HTTPS
-          </Text>
+        <ScrollView contentContainerStyle={styles.authScroll}>
+          <View style={styles.authCard}>
+            <Text style={styles.brandTitle}>LeadLine Android</Text>
+            <Text style={styles.authSubtitle}>
+              Separate Executive & Admin login synced with MongoDB
+            </Text>
 
-          <Text style={styles.label}>Server HTTPS URL</Text>
-          <TextInput
-            style={styles.input}
-            value={apiBaseUrl}
-            onChangeText={setApiBaseUrl}
-            autoCapitalize="none"
-            keyboardType="url"
-          />
+            <View style={styles.roleSwitch}>
+              <Pressable
+                style={[
+                  styles.roleBtn,
+                  loginRole === 'executive' && styles.roleBtnActive,
+                ]}
+                onPress={() => {
+                  setLoginRole('executive');
+                  setLoginError(null);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.roleBtnText,
+                    loginRole === 'executive' && styles.roleBtnTextActive,
+                  ]}
+                >
+                  Call Executive
+                </Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.roleBtn,
+                  loginRole === 'admin' && styles.roleBtnActive,
+                ]}
+                onPress={() => {
+                  setLoginRole('admin');
+                  setLoginError(null);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.roleBtnText,
+                    loginRole === 'admin' && styles.roleBtnTextActive,
+                  ]}
+                >
+                  Admin
+                </Text>
+              </Pressable>
+            </View>
 
-          <Text style={styles.label}>Executive Email</Text>
-          <TextInput
-            style={styles.input}
-            value={email}
-            onChangeText={setEmail}
-            autoCapitalize="none"
-            keyboardType="email-address"
-          />
+            <Text style={styles.label}>Server HTTPS URL</Text>
+            <TextInput
+              style={styles.input}
+              value={apiBaseUrl}
+              onChangeText={setApiBaseUrl}
+              autoCapitalize="none"
+              keyboardType="url"
+            />
 
-          <Text style={styles.label}>Passcode</Text>
-          <TextInput
-            style={styles.input}
-            value={password}
-            onChangeText={setPassword}
-            secureTextEntry
-            placeholder="Enter admin/workspace passcode"
-          />
-
-          {loginError ? <Text style={styles.errorText}>{loginError}</Text> : null}
-
-          <Pressable
-            style={styles.primaryBtn}
-            onPress={() => void handleLogin()}
-            disabled={loginBusy}
-          >
-            {loginBusy ? (
-              <ActivityIndicator color="#ffffff" />
-            ) : (
-              <Text style={styles.primaryBtnText}>Sign In</Text>
+            {loginRole === 'executive' && (
+              <>
+                <Text style={styles.label}>Executive Email</Text>
+                <TextInput
+                  style={styles.input}
+                  value={email}
+                  onChangeText={setEmail}
+                  autoCapitalize="none"
+                  keyboardType="email-address"
+                  placeholder="executive@leadline.io"
+                />
+              </>
             )}
-          </Pressable>
-        </View>
+
+            <Text style={styles.label}>
+              {loginRole === 'admin' ? 'Admin Passcode / Password' : 'Executive Password'}
+            </Text>
+            <TextInput
+              style={styles.input}
+              value={password}
+              onChangeText={setPassword}
+              secureTextEntry
+              placeholder={
+                loginRole === 'admin'
+                  ? 'Enter admin password'
+                  : 'Enter your executive password'
+              }
+            />
+
+            {loginError ? <Text style={styles.errorText}>{loginError}</Text> : null}
+
+            <Pressable
+              style={styles.primaryBtn}
+              onPress={() => void handleLogin()}
+              disabled={loginBusy}
+            >
+              {loginBusy ? (
+                <ActivityIndicator color="#ffffff" />
+              ) : (
+                <Text style={styles.primaryBtnText}>
+                  {loginRole === 'admin' ? 'Sign In as Admin' : 'Sign In as Executive'}
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        </ScrollView>
       </SafeAreaView>
     );
   }
+
+  const tabs: AppTab[] =
+    userRole === 'admin'
+      ? ['admin', 'leads', 'calls', 'queue', 'setup', 'debug']
+      : ['leads', 'calls', 'queue', 'setup', 'debug'];
+
+  const pendingUploads = queueJobs.filter((q) => q.status !== 'uploaded').length;
 
   return (
     <SafeAreaView style={styles.container}>
@@ -230,15 +351,29 @@ export default function App() {
       <View style={styles.topBar}>
         <View>
           <Text style={styles.topTitle}>LeadLine</Text>
-          <Text style={styles.topSub}>{userName}</Text>
+          <Text style={styles.topSub}>
+            {userName} · {userRole === 'admin' ? 'Admin' : 'Call Executive'}
+          </Text>
         </View>
-        <Pressable onPress={() => setAuthToken(null)}>
+        <Pressable
+          onPress={() => {
+            setAuthToken(null);
+            setLeads([]);
+            setCalls([]);
+            setAdminMetrics(null);
+          }}
+        >
           <Text style={styles.signOutText}>Sign Out</Text>
         </Pressable>
       </View>
 
-      <View style={styles.tabRow}>
-        {(['leads', 'queue', 'setup', 'debug'] as AppTab[]).map((tab) => (
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={styles.tabScroll}
+        contentContainerStyle={styles.tabRow}
+      >
+        {tabs.map((tab) => (
           <Pressable
             key={tab}
             onPress={() => setActiveTab(tab)}
@@ -247,23 +382,67 @@ export default function App() {
             <Text
               style={[styles.tabText, activeTab === tab && styles.tabTextActive]}
             >
-              {tab === 'leads'
+              {tab === 'admin'
+                ? 'Admin'
+                : tab === 'leads'
                 ? 'Leads'
+                : tab === 'calls'
+                ? 'Calls'
                 : tab === 'queue'
-                ? `Uploads (${queueJobs.filter((q) => q.status !== 'uploaded').length})`
+                ? `Uploads (${pendingUploads})`
                 : tab === 'setup'
                 ? 'Setup'
                 : 'Debug'}
             </Text>
           </Pressable>
         ))}
-      </View>
+      </ScrollView>
+
+      {activeTab === 'admin' && userRole === 'admin' && (
+        <ScrollView contentContainerStyle={styles.listPad}>
+          <Pressable
+            style={[styles.primaryBtn, { marginTop: 0, marginBottom: 14 }]}
+            onPress={() => void refreshServerData()}
+          >
+            <Text style={styles.primaryBtnText}>Refresh All Admin Data</Text>
+          </Pressable>
+
+          {adminMetrics && (
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>Workspace Totals</Text>
+              <Text style={styles.leadMeta}>
+                Calls Today: {adminMetrics.totals.callsToday} · Total Calls:{' '}
+                {adminMetrics.totals.totalCalls}
+              </Text>
+              <Text style={styles.leadMeta}>
+                Found: {adminMetrics.totals.recordingsFound} · Missing:{' '}
+                {adminMetrics.totals.recordingsMissing} · Uploaded:{' '}
+                {adminMetrics.totals.uploaded}
+              </Text>
+            </View>
+          )}
+
+          <Text style={styles.sectionHeader}>All Call Executives</Text>
+          {(adminMetrics?.executives || []).map((ex) => (
+            <View key={ex.userId} style={styles.card}>
+              <Text style={styles.leadName}>{ex.userName}</Text>
+              <Text style={styles.leadMeta}>
+                {ex.deviceModel} · Today: {ex.callsToday} · Total: {ex.totalCalls} · Found:{' '}
+                {ex.recordingsFound} · Match: {ex.matchRatePct}%
+              </Text>
+            </View>
+          ))}
+        </ScrollView>
+      )}
 
       {activeTab === 'leads' && (
         <FlatList
           data={leads}
           keyExtractor={(item) => item.id}
           contentContainerStyle={styles.listPad}
+          ListEmptyComponent={
+            <Text style={styles.emptyText}>No leads assigned yet.</Text>
+          }
           renderItem={({ item }) => {
             const state = callStatuses[item.id];
             return (
@@ -310,10 +489,33 @@ export default function App() {
         />
       )}
 
+      {activeTab === 'calls' && (
+        <FlatList
+          data={calls}
+          keyExtractor={(item) => item.id}
+          contentContainerStyle={styles.listPad}
+          ListEmptyComponent={
+            <Text style={styles.emptyText}>No calls recorded yet.</Text>
+          }
+          renderItem={({ item }) => (
+            <View style={styles.card}>
+              <Text style={styles.leadName}>{item.lead_name}</Text>
+              <Text style={styles.leadMeta}>
+                {item.phone} · {item.duration_sec}s · {item.status.toUpperCase()}
+                {item.matched_by ? ` (${item.matched_by})` : ''}
+              </Text>
+              <Text style={styles.leadMeta}>
+                By {item.user_name} · {new Date(item.started_at).toLocaleString()}
+              </Text>
+            </View>
+          )}
+        />
+      )}
+
       {activeTab === 'queue' && (
         <ScrollView contentContainerStyle={styles.listPad}>
           <Pressable
-            style={[styles.primaryBtn, { marginBottom: 14 }]}
+            style={[styles.primaryBtn, { marginTop: 0, marginBottom: 14 }]}
             onPress={() => void processUploadQueue(apiBaseUrl, authToken)}
           >
             <Text style={styles.primaryBtnText}>Retry Pending Uploads</Text>
@@ -337,7 +539,7 @@ export default function App() {
           apiBaseUrl={apiBaseUrl}
           authToken={authToken}
           onRunTestCall={async () => {
-            await fetchLeads();
+            await refreshServerData();
             return true;
           }}
         />
@@ -356,7 +558,8 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  authContainer: { flex: 1, backgroundColor: '#f8fafc', justifyContent: 'center', padding: 20 },
+  authContainer: { flex: 1, backgroundColor: '#f8fafc' },
+  authScroll: { flexGrow: 1, justifyContent: 'center', padding: 20 },
   authCard: {
     backgroundColor: '#ffffff',
     borderRadius: 12,
@@ -365,7 +568,18 @@ const styles = StyleSheet.create({
     borderColor: '#e2e8f0',
   },
   brandTitle: { fontSize: 22, fontWeight: '700', color: '#0f172a' },
-  authSubtitle: { fontSize: 13, color: '#64748b', marginTop: 4, marginBottom: 16 },
+  authSubtitle: { fontSize: 13, color: '#64748b', marginTop: 4, marginBottom: 14 },
+  roleSwitch: {
+    flexDirection: 'row',
+    backgroundColor: '#f1f5f9',
+    borderRadius: 8,
+    padding: 4,
+    marginBottom: 8,
+  },
+  roleBtn: { flex: 1, paddingVertical: 8, alignItems: 'center', borderRadius: 6 },
+  roleBtnActive: { backgroundColor: '#0f172a' },
+  roleBtnText: { fontSize: 13, fontWeight: '600', color: '#475569' },
+  roleBtnTextActive: { color: '#ffffff' },
   label: { fontSize: 12, fontWeight: '600', color: '#334155', marginBottom: 4, marginTop: 10 },
   input: {
     borderWidth: 1,
@@ -400,20 +614,27 @@ const styles = StyleSheet.create({
   topTitle: { fontSize: 18, fontWeight: '700', color: '#0f172a' },
   topSub: { fontSize: 12, color: '#64748b' },
   signOutText: { fontSize: 12, fontWeight: '600', color: '#475569' },
-  tabRow: {
-    flexDirection: 'row',
+  tabScroll: {
+    maxHeight: 50,
     backgroundColor: '#ffffff',
     borderBottomWidth: 1,
     borderBottomColor: '#e2e8f0',
+  },
+  tabRow: {
+    flexDirection: 'row',
     paddingHorizontal: 12,
     paddingVertical: 8,
     gap: 8,
+    alignItems: 'center',
   },
   tabBtn: { paddingVertical: 6, paddingHorizontal: 12, borderRadius: 6 },
   tabBtnActive: { backgroundColor: '#0f172a' },
   tabText: { fontSize: 12, fontWeight: '600', color: '#475569' },
   tabTextActive: { color: '#ffffff' },
   listPad: { padding: 16, gap: 10 },
+  sectionTitle: { fontSize: 15, fontWeight: '700', color: '#0f172a', marginBottom: 4 },
+  sectionHeader: { fontSize: 13, fontWeight: '700', color: '#334155', marginBottom: 8 },
+  emptyText: { textAlign: 'center', color: '#64748b', fontSize: 13, marginTop: 24 },
   card: {
     backgroundColor: '#ffffff',
     borderRadius: 10,

@@ -1,6 +1,6 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { assertHttpsUrl } from './CallLogModule';
+import { NativeStorage } from './NativeStorage';
 
 export type BrandKey = 'samsung' | 'xiaomi' | 'realme' | 'oppo' | 'vivo' | 'pixel';
 
@@ -101,14 +101,14 @@ export async function syncBrandConfigsFromServer(
     });
     if (res.ok) {
       const data = (await res.json()) as { brands: BrandFolderConfig[] };
-      await AsyncStorage.setItem(CACHE_KEY, JSON.stringify(data.brands));
+      await NativeStorage.setItem(CACHE_KEY, JSON.stringify(data.brands));
       return data.brands;
     }
   } catch {
     // Offline: read cached server config
   }
 
-  const cached = await AsyncStorage.getItem(CACHE_KEY);
+  const cached = await NativeStorage.getItem(CACHE_KEY);
   if (cached) {
     return JSON.parse(cached) as BrandFolderConfig[];
   }

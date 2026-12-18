@@ -551,40 +551,80 @@ app.post(
   asyncHandler(async (req, res) => {
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : 'admin@leadline.io';
+    const requestedRole = typeof req.body?.role === 'string' ? req.body.role.trim() : '';
 
-    const envPasscode = getConfiguredEnvPasscode();
-    if (envPasscode) {
-      const trimmedInput = password.trim();
-      const inputBuf = Buffer.from(trimmedInput, 'utf8');
-      const expectedBuf = Buffer.from(envPasscode, 'utf8');
-      const ok = inputBuf.length === expectedBuf.length && crypto.timingSafeEqual(inputBuf, expectedBuf);
-      if (!ok) {
-        res.status(401).json({ error: 'Invalid passcode. Must match your ADMIN_PASSCODE secret.' });
+    const storedUser = await storage.getStoredUserByEmail(email);
+
+    // Admin login path
+    if (requestedRole === 'admin' || (!storedUser && email === 'admin@leadline.io') || storedUser?.role === 'admin') {
+      if (storedUser && storedUser.role !== 'admin') {
+        res.status(403).json({ error: 'This account is a Call Executive account. Use Executive login.' });
         return;
       }
-    } else {
-      const adminAuth = await storage.getAdminAuth();
-      if (!adminAuth) {
-        res.status(400).json({ error: 'Workspace is not initialized yet. Claim admin access first.' });
+
+      const envPasscode = getConfiguredEnvPasscode();
+      if (envPasscode) {
+        const trimmedInput = password.trim();
+        const inputBuf = Buffer.from(trimmedInput, 'utf8');
+        const expectedBuf = Buffer.from(envPasscode, 'utf8');
+        const ok = inputBuf.length === expectedBuf.length && crypto.timingSafeEqual(inputBuf, expectedBuf);
+        if (!ok) {
+          res.status(401).json({ error: 'Invalid admin passcode.' });
+          return;
+        }
+      } else {
+        const adminAuth = await storage.getAdminAuth();
+        if (!adminAuth) {
+          res.status(400).json({ error: 'Workspace is not initialized yet. Claim admin access first.' });
+          return;
+        }
+        if (!verifyPassword(password, adminAuth.salt, adminAuth.hash)) {
+          res.status(401).json({ error: 'Invalid admin password.' });
+          return;
+        }
+      }
+
+      const adminUser = await storage.getUserByEmailOrAdmin('admin@leadline.io');
+      if (!adminUser) {
+        res.status(404).json({ error: 'Admin account not found.' });
         return;
       }
-      if (!verifyPassword(password, adminAuth.salt, adminAuth.hash)) {
-        res.status(401).json({ error: 'Invalid password.' });
-        return;
-      }
+      const token = signToken({
+        userId: adminUser.id,
+        role: adminUser.role,
+        exp: Date.now() + 24 * 3600 * 1000,
+      });
+      res.json({ token, user: adminUser });
+      return;
     }
 
-    const user = await storage.getUserByEmailOrAdmin(email);
-    if (!user) {
+    // Call Executive login path (per-user salted scrypt password in MongoDB)
+    if (!storedUser || storedUser.active === false) {
+      res.status(401).json({ error: 'Executive account not found or deactivated.' });
+      return;
+    }
+    if (!storedUser.passwordHash || !storedUser.passwordSalt) {
+      res.status(401).json({
+        error: 'Password not configured for this executive yet. Ask Admin to set your password in Team & Leads.',
+      });
+      return;
+    }
+    if (!verifyPassword(password, storedUser.passwordSalt, storedUser.passwordHash)) {
+      res.status(401).json({ error: 'Invalid executive email or password.' });
+      return;
+    }
+
+    const safeUser = await storage.getUserById(storedUser.id);
+    if (!safeUser) {
       res.status(404).json({ error: 'User account not found.' });
       return;
     }
     const token = signToken({
-      userId: user.id,
-      role: user.role,
+      userId: safeUser.id,
+      role: safeUser.role,
       exp: Date.now() + 24 * 3600 * 1000,
     });
-    res.json({ token, user });
+    res.json({ token, user: safeUser });
   })
 );
 
@@ -615,6 +655,9 @@ app.post(
   })
 );
 
+const ALLOWED_BRANDS = new Set<BrandKey>(['samsung', 'xiaomi', 'realme', 'oppo', 'vivo', 'pixel']);
+const ALLOWED_STAGES = new Set<Lead['stage']>(['New', 'Qualified', 'Proposal', 'Negotiation']);
+
 // Users & Consent
 app.get(
   '/api/users',
@@ -626,6 +669,101 @@ app.get(
       return;
     }
     res.json({ users: [req.authUser] });
+  })
+);
+
+app.post(
+  '/api/users',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const phoneBrand = typeof req.body?.phoneBrand === 'string' && ALLOWED_BRANDS.has(req.body.phoneBrand as BrandKey)
+      ? (req.body.phoneBrand as BrandKey)
+      : 'samsung';
+    const deviceModel = typeof req.body?.deviceModel === 'string' && req.body.deviceModel.trim()
+      ? req.body.deviceModel.trim().slice(0, 80)
+      : 'Android Device';
+    const androidVersion = typeof req.body?.androidVersion === 'number' && req.body.androidVersion >= 10 && req.body.androidVersion <= 16
+      ? Math.round(req.body.androidVersion)
+      : 14;
+
+    if (name.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Valid executive name and email address are required.' });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Executive password must be 6 to 128 characters.' });
+      return;
+    }
+    const existing = await storage.getStoredUserByEmail(email);
+    if (existing) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+
+    const { salt, hash } = hashPassword(password);
+    const created = await storage.createUser({
+      id: `usr_exec_${crypto.randomUUID().slice(0, 8)}`,
+      name: name.slice(0, 80),
+      email,
+      role: 'executive',
+      phoneBrand,
+      deviceModel,
+      androidVersion,
+      consentAcknowledgedAt: null,
+      active: true,
+      passwordSalt: salt,
+      passwordHash: hash,
+      createdAt: new Date().toISOString(),
+    });
+    res.status(201).json({ user: created });
+  })
+);
+
+app.patch(
+  '/api/users/:id',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const userId = req.params.id;
+    if (!isSafeId(userId)) {
+      res.status(400).json({ error: 'Invalid user id.' });
+      return;
+    }
+    const target = await storage.getUserById(userId);
+    if (!target) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    const patch: Record<string, unknown> = {};
+    if (typeof req.body?.name === 'string' && req.body.name.trim().length >= 2) {
+      patch.name = req.body.name.trim().slice(0, 80);
+    }
+    if (typeof req.body?.phoneBrand === 'string' && ALLOWED_BRANDS.has(req.body.phoneBrand as BrandKey)) {
+      patch.phoneBrand = req.body.phoneBrand;
+    }
+    if (typeof req.body?.deviceModel === 'string' && req.body.deviceModel.trim()) {
+      patch.deviceModel = req.body.deviceModel.trim().slice(0, 80);
+    }
+    if (typeof req.body?.active === 'boolean' && target.role !== 'admin') {
+      patch.active = req.body.active;
+    }
+    if (typeof req.body?.password === 'string' && req.body.password.length > 0) {
+      if (req.body.password.length < 6 || req.body.password.length > 128) {
+        res.status(400).json({ error: 'Password must be 6 to 128 characters.' });
+        return;
+      }
+      const { salt, hash } = hashPassword(req.body.password);
+      patch.passwordSalt = salt;
+      patch.passwordHash = hash;
+    }
+
+    const updated = await storage.updateUser(userId, patch);
+    res.json({ user: updated });
   })
 );
 
@@ -642,13 +780,85 @@ app.post(
   })
 );
 
-// Leads
+// Leads (Admin sees all; Executive sees only assigned leads)
 app.get(
   '/api/leads',
   requireAuth,
-  asyncHandler(async (_req, res) => {
-    const leads = await storage.getLeads();
+  asyncHandler(async (req, res) => {
+    const user = req.authUser!;
+    const leads = user.role === 'admin' ? await storage.getLeads() : await storage.getLeads(user.id);
     res.json({ leads });
+  })
+);
+
+app.post(
+  '/api/leads',
+  requireAuth,
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const company = typeof req.body?.company === 'string' ? req.body.company.trim() : '';
+    const phone = typeof req.body?.phone === 'string' ? req.body.phone.trim() : '';
+    const assignedTo = typeof req.body?.assignedTo === 'string' ? req.body.assignedTo.trim() : '';
+    const stage = typeof req.body?.stage === 'string' && ALLOWED_STAGES.has(req.body.stage as Lead['stage'])
+      ? (req.body.stage as Lead['stage'])
+      : 'New';
+
+    if (name.length < 2 || phone.length < 7 || !isSafeId(assignedTo)) {
+      res.status(400).json({ error: 'Valid lead name, phone number, and assigned executive are required.' });
+      return;
+    }
+    const exec = await storage.getUserById(assignedTo);
+    if (!exec) {
+      res.status(404).json({ error: 'Assigned executive not found.' });
+      return;
+    }
+
+    const lead = await storage.createLead({
+      id: `lead_${crypto.randomUUID().slice(0, 8)}`,
+      name: name.slice(0, 100),
+      company: (company || 'Direct Lead').slice(0, 100),
+      phone: phone.slice(0, 24),
+      stage,
+      assignedTo,
+    });
+    res.status(201).json({ lead });
+  })
+);
+
+// Device Diagnostic Logs saved in MongoDB
+app.post(
+  '/api/device-logs',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const user = req.authUser!;
+    const log = {
+      id: `dlog_${crypto.randomUUID().slice(0, 8)}`,
+      userId: user.id,
+      userName: user.name,
+      phoneBrand: user.phoneBrand,
+      deviceModel: user.deviceModel,
+      permissionsOk: Boolean(req.body?.permissionsOk),
+      folderReadable: Boolean(req.body?.folderReadable),
+      autoRecordActive: Boolean(req.body?.autoRecordActive),
+      batteryExempt: Boolean(req.body?.batteryExempt),
+      note: typeof req.body?.note === 'string' ? req.body.note.slice(0, 300) : '',
+      createdAt: new Date().toISOString(),
+    };
+    await storage.saveDeviceLog(log);
+    res.status(201).json({ log });
+  })
+);
+
+app.get(
+  '/api/device-logs',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const user = req.authUser!;
+    const logs = user.role === 'admin'
+      ? await storage.getDeviceLogs()
+      : await storage.getDeviceLogs(user.id);
+    res.json({ logs });
   })
 );
 

@@ -24,6 +24,23 @@ export interface UserProfile {
   deviceModel: string;
   androidVersion: number;
   consentAcknowledgedAt: string | null;
+  active?: boolean;
+  passwordConfigured?: boolean;
+  createdAt?: string;
+}
+
+export interface DeviceDiagnosticLog {
+  id: string;
+  userId: string;
+  userName: string;
+  phoneBrand: BrandKey;
+  deviceModel: string;
+  permissionsOk: boolean;
+  folderReadable: boolean;
+  autoRecordActive: boolean;
+  batteryExempt: boolean;
+  note: string;
+  createdAt: string;
 }
 
 export interface BrandFolderConfig {

@@ -5,9 +5,11 @@ import type {
   CallOutcome,
   CallRecord,
   CallStatus,
+  DeviceDiagnosticLog,
   Lead,
   MatchedBy,
   UserProfile,
+  UserRole,
 } from '../types/callRecording.ts';
 
 export async function apiFetch<T>(
@@ -56,10 +58,10 @@ export const leadlineApi = {
       body: JSON.stringify({ password }),
     }),
 
-  login: (password: string, email = 'admin@leadline.io') =>
+  login: (password: string, email = 'admin@leadline.io', role?: UserRole) =>
     apiFetch<{ token: string; user: UserProfile }>('/api/auth/login', null, {
       method: 'POST',
-      body: JSON.stringify({ password, email }),
+      body: JSON.stringify({ password, email, role }),
     }),
 
   switchSession: (adminToken: string, userId: string) =>
@@ -70,10 +72,75 @@ export const leadlineApi = {
 
   getUsers: (token: string) => apiFetch<{ users: UserProfile[] }>('/api/users', token),
 
+  createUser: (
+    token: string,
+    payload: {
+      name: string;
+      email: string;
+      password: string;
+      phoneBrand: BrandKey;
+      deviceModel: string;
+      androidVersion: number;
+    }
+  ) =>
+    apiFetch<{ user: UserProfile }>('/api/users', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateUser: (
+    token: string,
+    userId: string,
+    payload: {
+      name?: string;
+      phoneBrand?: BrandKey;
+      deviceModel?: string;
+      active?: boolean;
+      password?: string;
+    }
+  ) =>
+    apiFetch<{ user: UserProfile }>(`/api/users/${encodeURIComponent(userId)}`, token, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   acknowledgeConsent: (token: string) =>
     apiFetch<{ user: UserProfile }>('/api/users/consent', token, { method: 'POST' }),
 
   getLeads: (token: string) => apiFetch<{ leads: Lead[] }>('/api/leads', token),
+
+  createLead: (
+    token: string,
+    payload: {
+      name: string;
+      company: string;
+      phone: string;
+      stage: Lead['stage'];
+      assignedTo: string;
+    }
+  ) =>
+    apiFetch<{ lead: Lead }>('/api/leads', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveDeviceLog: (
+    token: string,
+    payload: {
+      permissionsOk: boolean;
+      folderReadable: boolean;
+      autoRecordActive: boolean;
+      batteryExempt: boolean;
+      note?: string;
+    }
+  ) =>
+    apiFetch<{ log: DeviceDiagnosticLog }>('/api/device-logs', token, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getDeviceLogs: (token: string) =>
+    apiFetch<{ logs: DeviceDiagnosticLog[] }>('/api/device-logs', token),
 
   getCalls: (token: string, params?: { userId?: string; status?: string }) => {
     const qs = new URLSearchParams();

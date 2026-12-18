@@ -10,6 +10,7 @@ import uploadQueueCode from '../../mobile-rn/src/UploadQueue.ts?raw';
 import setupScreenCode from '../../mobile-rn/src/SetupScreen.tsx?raw';
 import consentModalCode from '../../mobile-rn/src/ConsentModal.tsx?raw';
 import debugScreenCode from '../../mobile-rn/src/DebugScreen.tsx?raw';
+import nativeStorageCode from '../../mobile-rn/src/NativeStorage.ts?raw';
 import lifecycleIndexCode from '../../mobile-rn/src/index.ts?raw';
 import mainAppKtCode from '../../mobile-rn/android/app/src/main/java/com/leadline/crm/MainApplication.kt?raw';
 import kotlinBridgeCode from '../../mobile-rn/android/app/src/main/java/com/leadline/crm/recording/CallRecordingBridgeModule.kt?raw';
@@ -25,6 +26,7 @@ const SOURCE_FILES = [
   { id: 'matcher', path: 'mobile-rn/src/RecordingMatcher.ts', label: '2. RecordingMatcher.ts', code: matcherCode },
   { id: 'brands', path: 'mobile-rn/src/BrandFolderConfig.ts', label: '2b. BrandFolderConfig.ts', code: brandConfigCode },
   { id: 'queue', path: 'mobile-rn/src/UploadQueue.ts', label: '3. UploadQueue.ts', code: uploadQueueCode },
+  { id: 'storage', path: 'mobile-rn/src/NativeStorage.ts', label: '3b. NativeStorage.ts', code: nativeStorageCode },
   { id: 'setup', path: 'mobile-rn/src/SetupScreen.tsx', label: '4. SetupScreen.tsx', code: setupScreenCode },
   { id: 'consent', path: 'mobile-rn/src/ConsentModal.tsx', label: '4b. ConsentModal.tsx', code: consentModalCode },
   { id: 'debug', path: 'mobile-rn/src/DebugScreen.tsx', label: '5. DebugScreen.tsx', code: debugScreenCode },

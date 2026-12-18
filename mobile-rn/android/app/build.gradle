@@ -12,6 +12,9 @@ android {
     compileSdk rootProject.ext.compileSdkVersion
 
     namespace "com.leadline.crm"
+    buildFeatures {
+        buildConfig true
+    }
     defaultConfig {
         applicationId "com.leadline.crm"
         minSdkVersion rootProject.ext.minSdkVersion

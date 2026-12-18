@@ -1,5 +1,4 @@
 import { NativeModules } from 'react-native';
-import { pick, types } from '@react-native-documents/picker';
 import { normalizePhoneDigits } from './CallLogModule';
 import { BrandFolderConfig } from './BrandFolderConfig';
 
@@ -148,10 +147,7 @@ export async function pickRecordingManually(callId: string): Promise<{
   sizeBytes: number;
   mimeType: string;
 } | null> {
-  const [picked] = await pick({
-    type: [types.audio],
-    allowMultiSelection: false,
-  });
+  const picked = await LeadLineCallRecording.pickAudioFile();
   if (!picked?.uri) return null;
 
   const localPath = await LeadLineCallRecording.copyToAppStorage(picked.uri, callId);

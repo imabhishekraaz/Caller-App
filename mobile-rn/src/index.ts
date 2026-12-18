@@ -1,15 +1,15 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState } from 'react-native';
-import { v4 as uuidv4 } from 'uuid';
 import {
   initiateLeadCall,
   observeCallCompletion,
+  requestCallRecordingPermissions,
   updateCallOnServer,
 } from './CallLogModule';
 import {
   detectDeviceBrand,
   syncBrandConfigsFromServer,
 } from './BrandFolderConfig';
+import { generateUuidV4, NativeStorage } from './NativeStorage';
 import {
   copyRecordingToAppStorage,
   matchRecordingToCall,
@@ -33,11 +33,12 @@ export async function startLeadLineCallFlow(params: {
     status: 'initiated' | 'recording_found' | 'recording_missing' | 'uploading' | 'uploaded'
   ) => void;
 }): Promise<{ callId: string; stopObserver: () => void }> {
-  const callId = uuidv4();
+  const perms = await requestCallRecordingPermissions();
+  const callId = generateUuidV4();
   const initiatedAtMs = Date.now();
 
   // Persist locally before opening dialer so killed-app recovery can find it later
-  const raw = await AsyncStorage.getItem(UNLINKED_CALLS_KEY);
+  const raw = await NativeStorage.getItem(UNLINKED_CALLS_KEY);
   const unlinked = raw ? (JSON.parse(raw) as Array<Record<string, unknown>>) : [];
   unlinked.push({
     callId,
@@ -46,7 +47,7 @@ export async function startLeadLineCallFlow(params: {
     endedAtMs: initiatedAtMs,
     durationSec: 0,
   });
-  await AsyncStorage.setItem(UNLINKED_CALLS_KEY, JSON.stringify(unlinked));
+  await NativeStorage.setItem(UNLINKED_CALLS_KEY, JSON.stringify(unlinked));
 
   await initiateLeadCall({
     apiBaseUrl: params.apiBaseUrl,
@@ -60,6 +61,10 @@ export async function startLeadLineCallFlow(params: {
   const brandKey = detectDeviceBrand();
   const configs = await syncBrandConfigsFromServer(params.apiBaseUrl, params.authToken);
   const brandConfig = configs.find((c) => c.brand === brandKey) || configs[0];
+
+  if (!perms.phoneState || !perms.callLog) {
+    return { callId, stopObserver: () => {} };
+  }
 
   const stopObserver = await observeCallCompletion({
     phone: params.phone,
